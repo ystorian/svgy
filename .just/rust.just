@@ -85,6 +85,8 @@ check_deny: check_command_deny
 		fi;
 	fi
 
+	echo {{ info(shell('cargo-deny --version')) }}
+
 	cargo-deny --all-features --workspace --log-level error check
 
 	echo {{ done('') }}
