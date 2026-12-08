@@ -21,11 +21,11 @@ pubkey = "RWRukfafJ1oiG5PP1IKXRgoI7ntXPbys8WUm9ol6oanMKxEtXdbXisri"
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
-resvg = { version = "0.50", default-features = false }
+resvg = { version = "0.51", default-features = false }
 oxipng = { version = "10.2", features = ["parallel", "zopfli"], default-features = false }
-oxvg_optimiser = { version = "0.0.9", default-features = false }
-oxvg_ast = { version = "0.0.9", features = ["roxmltree"] }
-oxvg_path = "0.0.9"
+oxvg_optimiser = { version = "0.0.10", default-features = false }
+oxvg_ast = { version = "0.0.10", features = ["roxmltree"] }
+oxvg_path = "0.0.10"
 quick-xml = "0.42"
 svgtypes = "0.16"
 

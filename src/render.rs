@@ -1,6 +1,6 @@
 // src/render.rs
 
-//! SVG rasterization via resvg/usvg/tiny-skia.
+//! SVG rasterization via `resvg/usvg/tiny-skia`.
 //!
 //! All rendering preserves aspect ratio and fits the drawing inside the target box (transparent
 //! letterbox padding), matching `rsvg-convert --keep-aspect-ratio`.
@@ -11,16 +11,16 @@
 use anyhow::{Context as _, Result, ensure};
 use resvg::{tiny_skia, usvg};
 
-/// Parse SVG bytes into a usvg tree.
+/// Parse SVG bytes into a `usvg` tree.
 pub fn load_tree_from_data(data: &[u8]) -> Result<usvg::Tree> {
 	let opt = usvg::Options::default();
-	return usvg::Tree::from_data(data, &opt).context("parsing SVG");
+	return usvg::Tree::from_data(data, &opt, &usvg::Resolvers::default()).context("parsing SVG");
 }
 
 /// Render the tree into a `target_w` x `target_h` pixmap, scaling to fit inside while preserving
 /// aspect ratio and centering the result.
-// Icon sides are small enough to be exact in an f32, and the pixmap allocation below is what would
-// fail on an absurd one.
+// Icon sides are small enough to be exact in an `f32`, and the pixmap allocation below is what
+// would fail on an absurd one.
 #[expect(clippy::cast_precision_loss, reason = "icon sides are exact in f32")]
 pub fn render_size(tree: &usvg::Tree, target_w: u32, target_h: u32) -> Result<tiny_skia::Pixmap> {
 	let target_w = target_w.max(1);
@@ -43,8 +43,8 @@ pub fn render_size(tree: &usvg::Tree, target_w: u32, target_h: u32) -> Result<ti
 }
 
 /// Render the tree at a uniform `scale` into a pixmap sized to the scaled intrinsic size, with no
-/// translation. Device pixel (x, y) therefore maps to tree coordinate (x/scale, y/scale) exactly, used for
-/// geometric measurement.
+/// translation. Device pixel (x, y) therefore maps to tree coordinate (x/scale, y/scale) exactly,
+/// used for geometric measurement.
 // Rounding the scaled size up to whole pixels is the point of the cast; `max` keeps it positive,
 // and `as` saturates rather than wrapping.
 #[expect(
@@ -73,7 +73,7 @@ pub fn encode_png(pixmap: &tiny_skia::Pixmap) -> Result<Vec<u8>> {
 /// Root-mean-square difference between two renders, normalized to 0..1. Identical pixmaps give 0.
 ///
 /// The comparison is over premultiplied RGBA bytes.
-// The byte count is at most 4 * 2^32, well inside what an f64 counts exactly.
+// The byte count is at most 4 * 2^32, well inside what an `f64` counts exactly.
 #[expect(clippy::cast_precision_loss, reason = "byte counts are exact in f64")]
 pub fn rmse(left: &tiny_skia::Pixmap, right: &tiny_skia::Pixmap) -> Result<f64> {
 	ensure!(
