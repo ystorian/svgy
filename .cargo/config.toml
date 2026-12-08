@@ -1,0 +1,5 @@
+# libdeflate-sys 1.27 uses C11 atomics, but MSVC defaults to an older C mode.
+# The `cc` crate reads these target-specific flags.
+[env]
+CFLAGS_aarch64_pc_windows_msvc = "/std:c11"
+CFLAGS_x86_64_pc_windows_msvc = "/std:c11"
