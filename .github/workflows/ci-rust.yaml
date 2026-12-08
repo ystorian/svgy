@@ -24,7 +24,7 @@ jobs:
 
   changes:
     name: Workflows
-    uses: ystorian/workflows/.github/workflows/detect-changes.yaml@453e1da8dd0a2efbb95815e7bd0ee42e1b517b03 # v2.0.0
+    uses: ystorian/workflows/.github/workflows/detect-changes.yaml@33cbfdc8e6d44757ed13fa71396b86b9eb3fda3e # v2.0.1
     permissions:
       contents: read
     with:
@@ -35,7 +35,7 @@ jobs:
     name: Workflows
     needs: changes
     if: needs.changes.outputs.run == 'true'
-    uses: ystorian/workflows/.github/workflows/check.yaml@453e1da8dd0a2efbb95815e7bd0ee42e1b517b03 # v2.0.0
+    uses: ystorian/workflows/.github/workflows/check.yaml@33cbfdc8e6d44757ed13fa71396b86b9eb3fda3e # v2.0.1
     permissions:
       actions: write # Required to cancel the `test` jobs on failure.
       contents: read
@@ -48,7 +48,7 @@ jobs:
     name: Workflows
     needs: changes
     if: needs.changes.outputs.run == 'true'
-    uses: ystorian/workflows/.github/workflows/test-rust.yaml@453e1da8dd0a2efbb95815e7bd0ee42e1b517b03 # v2.0.0
+    uses: ystorian/workflows/.github/workflows/test-rust.yaml@33cbfdc8e6d44757ed13fa71396b86b9eb3fda3e # v2.0.1
     permissions:
       contents: read
     with:
@@ -62,7 +62,7 @@ jobs:
     name: Workflows
     needs: test
     if: github.ref == 'refs/heads/main'
-    uses: ystorian/workflows/.github/workflows/cargo-cache-cleanup.yaml@453e1da8dd0a2efbb95815e7bd0ee42e1b517b03 # v2.0.0
+    uses: ystorian/workflows/.github/workflows/cargo-cache-cleanup.yaml@33cbfdc8e6d44757ed13fa71396b86b9eb3fda3e # v2.0.1
     permissions:
       actions: write # Required to list and delete the cache entries.
 
@@ -72,6 +72,6 @@ jobs:
     name: Workflows
     needs: [changes, check, test]
     if: always()
-    uses: ystorian/workflows/.github/workflows/status-check.yaml@453e1da8dd0a2efbb95815e7bd0ee42e1b517b03 # v2.0.0
+    uses: ystorian/workflows/.github/workflows/status-check.yaml@33cbfdc8e6d44757ed13fa71396b86b9eb3fda3e # v2.0.1
     with:
       needs: ${{ toJSON(needs) }}

@@ -21,7 +21,7 @@ jobs:
 
   release:
     name: Workflows
-    uses: ystorian/workflows/.github/workflows/release-rust.yaml@453e1da8dd0a2efbb95815e7bd0ee42e1b517b03 # v2.0.0
+    uses: ystorian/workflows/.github/workflows/release-rust.yaml@33cbfdc8e6d44757ed13fa71396b86b9eb3fda3e # v2.0.1
     permissions:
       contents: write # Create and publish the release.
     secrets:
@@ -33,7 +33,7 @@ jobs:
     name: Workflows
     needs: release
     if: github.event_name == 'push'
-    uses: ystorian/workflows/.github/workflows/publish-crate.yaml@453e1da8dd0a2efbb95815e7bd0ee42e1b517b03 # v2.0.0
+    uses: ystorian/workflows/.github/workflows/publish-crate.yaml@33cbfdc8e6d44757ed13fa71396b86b9eb3fda3e # v2.0.1
     permissions:
       contents: read
       id-token: write # OpenID Connect token for crates.io Trusted Publishing.
