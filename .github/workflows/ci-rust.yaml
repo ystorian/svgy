@@ -53,7 +53,7 @@ jobs:
       contents: read
     with:
       runners: '["ubuntu-26.04-arm", "windows-11-arm", "macos-26"]'
-      rust_version: "1.100"
+      rust_version: "1.100.1"
       clippy_strict: true
       timeout: 5
 
