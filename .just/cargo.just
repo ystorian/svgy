@@ -25,6 +25,10 @@ crates_io_token := trim(replace(shell('tomli query \
 # User-Agent for `crates.io`, required for API requests.
 crates_io_user_agent := 'cargo-just (+https://github.com/' + owner + '/' + repo + ')'
 
+rust_installed_version() := `RUSTUP_AUTO_INSTALL=0 rustc +stable --version | cut -d ' ' -f 2`
+rust_toolchain_version() := `tomli query --filepath rust-toolchain.toml toolchain.channel 2>/dev/null | tr -d '" ' || true`
+rust_available_version() := `rustup check 2>/dev/null | grep '^stable-' | grep -o '[0-9]*\.[0-9]*\.[0-9]*' | tail -n 1 || true`
+
 # pr_cargo.
 # Name of the branch for the Cargo.lock bump PR.
 bump_branch := 'bump-cargo'
@@ -408,3 +412,69 @@ check_build_tools: check_command_bash
 
 	echo {{ done('') }};
 	exit $error;
+
+# Check the Rust version in `rust-toolchain.toml`
+[group('Cargo')]
+[no-exit-message]
+[script]
+check_toolchain:
+	echo {{ title(['Check Rust version in', BOLD + 'rust-toolchain.toml']) }}
+
+	rust_installed_version='{{ rust_installed_version() }}'
+	rust_toolchain_version='{{ rust_toolchain_version() }}'
+	rust_available_version='{{ rust_available_version() }}'
+
+	echo {{ info(['Installed:', BOLD + '$rust_installed_version']) }}
+	echo {{ info(['Toolchain:', BOLD + '$rust_toolchain_version']) }}
+	echo {{ info(['Available:', BOLD + '$rust_available_version']) }}
+
+	error=0
+
+	if [ ! -f 'rust-toolchain.toml' ]; then
+		echo {{ error(['File not found:', RED + 'rust-toolchain.toml']) }}
+		error=1;
+	fi
+
+	if [ "$rust_installed_version" != "$rust_available_version" ]; then
+		echo {{ error(['Installed version differs from the available version']) }};
+		error=1;
+	fi
+
+	if [ "$rust_toolchain_version" != "$rust_available_version" ]; then
+		echo {{ error(['Toolchain version differs from the available version']) }};
+		error=1;
+	fi
+
+	if [ "$error" = 0 ]; then
+		echo {{ done('') }}
+	fi
+
+	exit $error
+
+# Create or update `rust-toolchain.toml` with the installed Rust version
+[group('Cargo')]
+[no-exit-message]
+[script]
+update_toolchain:
+	echo {{ title(['Update Rust version in', BOLD + 'rust-toolchain.toml']) }}
+
+	if [ ! -f 'rust-toolchain.toml' ]; then
+		touch 'rust-toolchain.toml'
+		echo {{ info(['Created', BOLD + 'rust-toolchain.toml']) }}
+	fi
+
+	rust_installed_version='{{ rust_installed_version() }}'
+	rust_toolchain_version='{{ rust_toolchain_version() }}'
+	rust_available_version='{{ rust_available_version() }}'
+
+	if [ "$rust_toolchain_version" != "$rust_installed_version" ]; then
+		tomli set --filepath 'rust-toolchain.toml' --type str --in-place toolchain.channel "$rust_installed_version"
+		echo {{ info(['Updated toolchain to', BOLD + '$rust_installed_version']) }}
+	fi
+
+	if [ "$rust_installed_version" != "$rust_available_version" ]; then
+		echo {{ warning(['Newer Rust is available']) }}
+		echo {{ note(['Run', BOLD + 'just update_rust', NORMAL + CYAN + 'and', BOLD + 'just update_toolchain']) }}
+	fi
+
+	echo {{ done('') }}
