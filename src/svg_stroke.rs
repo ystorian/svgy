@@ -14,6 +14,8 @@ use quick_xml::events::{BytesStart, BytesText, Event};
 use quick_xml::reader::Reader;
 use quick_xml::writer::Writer;
 
+use crate::svg_path::absolute_start;
+
 /// Attributes that draw each path on its own, or that tie a path to others.
 const BLOCKERS: [&str; 12] = [
 	"id",
@@ -163,13 +165,7 @@ impl Outline {
 
 	/// Add the subpaths of `data` after these.
 	fn join(&mut self, data: &str) {
-		let data = data.trim_start();
-		// A leading `m` is absolute, but not once it follows other subpaths.
-		let data = match data.strip_prefix('m') {
-			Some(tail) => format!("M{tail}"),
-			None => data.to_owned(),
-		};
-		self.data.push_str(&data);
+		self.data.push_str(&absolute_start(data));
 	}
 
 	/// The path as a start tag.
@@ -200,6 +196,14 @@ mod tests {
 	<path fill="none" stroke="#000" d="M0 0h10v10H0ZM5 5h10v10H5Z"/>
 </svg>"##
 		);
+	}
+
+	/// The pair after a leading `m` stays a relative line.
+	#[test]
+	fn a_relative_start_keeps_its_lines() {
+		let src = r##"<svg xmlns="http://www.w3.org/2000/svg"><path fill="none" stroke="#000" d="M0 0h9"/><path fill="none" stroke="#000" d="m5 5 2 2"/></svg>"##;
+		let out = merge_strokes(src, false).unwrap();
+		assert!(out.contains(r#"d="M0 0h9M5 5l2 2""#), "{out}");
 	}
 
 	/// A fill makes the overlap matter.
