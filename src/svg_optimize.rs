@@ -18,10 +18,10 @@ use quick_xml::reader::Reader;
 use resvg::tiny_skia::Pixmap;
 use std::ops::RangeInclusive;
 
-use crate::cli::{Cli, DEFAULT_PRECISION_THRESHOLD};
+use crate::cli::{Cli, DEFAULT_PRECISION_THRESHOLD, SLINT_PRECISION_THRESHOLD};
 use crate::{
 	render, svg_circle, svg_display, svg_fill, svg_gradient, svg_id, svg_mix, svg_namespace,
-	svg_pair, svg_path, svg_stroke, svg_style,
+	svg_pair, svg_path, svg_smooth, svg_stroke, svg_style,
 };
 
 /// Candidates for the search, ascending: the lowest one under the budget wins.
@@ -39,6 +39,15 @@ const DEFAULT_PRECISION: i32 = 3;
 /// oxvg rounds each relative command on its own, so the error adds up along a path. Two more
 /// decimals keep that error below what a render can show.
 const PATH_EXTRA: i32 = 2;
+
+/// How far oxvg may move a point, in units of the canvas.
+///
+/// oxvg also takes this distance as the error of an arc radius, and replaces a radius that close to
+/// the smallest one with a simpler number that SVG scales up. Near half a circle, that radius error
+/// moves the arc by up to the square root of twice the radius times the error. In the `pill` icon
+/// of Lucide, `a4.95 4.95` became `a1 1`, and each end of the pill moved by 0.05 of 24. The default
+/// is `1e-3`.
+const ARC_POSITIONAL: f64 = 1e-6;
 
 /// The square that candidates are rendered on to be compared.
 const CANVAS: u32 = 1024;
@@ -79,7 +88,12 @@ impl Opts {
 		let threshold = if cli.no_precision {
 			None
 		} else {
-			Some(cli.precision.unwrap_or(DEFAULT_PRECISION_THRESHOLD))
+			let default = if cli.slint.is_some() {
+				SLINT_PRECISION_THRESHOLD
+			} else {
+				DEFAULT_PRECISION_THRESHOLD
+			};
+			Some(cli.precision.unwrap_or(default))
 		};
 		return Self {
 			enabled: !cli.no_optimize,
@@ -101,6 +115,8 @@ pub struct Optimized {
 	pub difference: Option<f64>,
 	/// How many elements a mix wrote above the lowest precision. `None` when no mix was written.
 	pub upgrades: Option<usize>,
+	/// Why the search fell back to the default. The caller shows it with the filename.
+	pub warning: Option<String>,
 }
 
 /// Optimize `src` with oxvg when enabled, otherwise return it unchanged.
@@ -111,8 +127,12 @@ pub fn maybe_optimize(src: &str, opts: Opts) -> Result<Optimized> {
 			precision: None,
 			difference: None,
 			upgrades: None,
+			warning: None,
 		});
 	}
+	// oxvg misreads a smooth curve after the other kind.
+	let expanded = svg_smooth::expand(src, svg_smooth::Rule::Svg)?;
+	let src = expanded.as_str();
 	let dynamic = is_dynamic(src)?;
 	// Circles snap to the canvas on purpose, so the search compares against the snapped ones.
 	let circled = svg_circle::to_circles(src, dynamic)?;
@@ -129,6 +149,7 @@ pub fn maybe_optimize(src: &str, opts: Opts) -> Result<Optimized> {
 				precision: None,
 				difference: None,
 				upgrades: None,
+				warning: None,
 			});
 		}
 		Precision::Adaptive { threshold } => {
@@ -203,18 +224,17 @@ fn search(src: &str, keep_dimensions: bool, threshold: f64, dynamic: bool) -> Re
 		previous = Some(svg);
 	}
 
-	match best {
-		Some((precision, difference)) => eprintln!(
-			"Warning: no precision met the {:.2}% budget (best {:.2}% at precision {precision}), using \
+	let warning = match best {
+		Some((precision, difference)) => format!(
+			"no precision met the {:.2}% budget (best {:.2}% at precision {precision}), using \
 			 precision {DEFAULT_PRECISION}.",
 			threshold * 100.0,
 			difference * 100.0
 		),
-		None => eprintln!(
-			"Warning: no precision produced a document that renders, using precision \
-			 {DEFAULT_PRECISION}."
+		None => format!(
+			"no precision produced a document that renders, using precision {DEFAULT_PRECISION}."
 		),
-	}
+	};
 
 	// What is written is what was written before the search existed.
 	match fallback {
@@ -224,6 +244,7 @@ fn search(src: &str, keep_dimensions: bool, threshold: f64, dynamic: bool) -> Re
 				precision: Some(DEFAULT_PRECISION),
 				difference: None,
 				upgrades: None,
+				warning: Some(warning),
 			});
 		}
 		None => {
@@ -232,6 +253,7 @@ fn search(src: &str, keep_dimensions: bool, threshold: f64, dynamic: bool) -> Re
 				precision: None,
 				difference: None,
 				upgrades: None,
+				warning: Some(warning),
 			});
 		}
 	}
@@ -256,6 +278,7 @@ fn refine(
 			precision: Some(precision),
 			difference: Some(difference),
 			upgrades,
+			warning: None,
 		};
 	};
 	// Nothing sits below the lowest precision, and a mix can only reach what the lowest one saves.
@@ -280,6 +303,7 @@ fn refine(
 				precision: Some(precision),
 				difference: Some(mixed.difference),
 				upgrades: Some(mixed.upgrades),
+				warning: None,
 			});
 		}
 		_ => return Ok(kept(winner, None)),
@@ -319,8 +343,8 @@ fn optimize_at(src: &str, jobs: &Jobs, precision: Option<i32>, dynamic: bool) ->
 
 /// Run the job list until it stops paying.
 ///
-/// A run reads what the run before it wrote, so a rounded number can now merge with its neighbour.
-/// A run that writes no fewer bytes is dropped: the fixed point is reached, or the jobs are trading a
+/// A run reads what the run before it wrote, so a rounded number can now merge with its neighbor. A
+/// run that writes no fewer bytes is dropped: the fixed point is reached, or the jobs are trading a
 /// shape for a longer one.
 fn run_passes(src: &str, jobs: &Jobs, precision: Option<i32>, dynamic: bool) -> Result<String> {
 	let mut best = run_jobs(src, jobs, precision, dynamic)?;
@@ -342,7 +366,7 @@ fn run_jobs(src: &str, jobs: &Jobs, precision: Option<i32>, dynamic: bool) -> Re
 	// The document lives in an arena that ends with the closure, so the string is all that leaves.
 	let out = parse_with_options(
 		src,
-		// A DOCTYPE must parse before `remove_doctype` can strip it.
+		// A `DOCTYPE` must parse before `remove_doctype` can strip it.
 		ParsingOptions {
 			allow_dtd: true,
 			..ParsingOptions::default()
@@ -362,6 +386,10 @@ fn run_jobs(src: &str, jobs: &Jobs, precision: Option<i32>, dynamic: bool) -> Re
 		},
 	)
 	.context("parsing SVG")??;
+	// A dot written as a close would be lost by the next run.
+	let out = svg_path::open_dots(&out)?;
+	// A smooth curve that oxvg wrote after the other kind.
+	let out = svg_smooth::expand(&out, svg_smooth::Rule::Oxvg)?;
 	let out = match precision {
 		Some(digits) => svg_path::round_paths(&out, digits)?,
 		None => out,
@@ -371,8 +399,8 @@ fn run_jobs(src: &str, jobs: &Jobs, precision: Option<i32>, dynamic: bool) -> Re
 
 /// The default preset, plus the svgy settings.
 ///
-/// A `precision` of `None` leaves every job at the default of oxvg. Otherwise one number drives the
-/// four jobs that round numbers, and the rest of each job keeps its own defaults.
+/// A `precision` of `None` leaves every job at the default of oxvg. Otherwise, one number drives
+/// the four jobs that round numbers, and the rest of each job keeps its own defaults.
 fn jobs(keep_dimensions: bool, precision: Option<i32>, dynamic: bool) -> Jobs {
 	let mut jobs = Jobs {
 		// Resizing already drops the root width/height, this covers `--no-resize`.
@@ -391,6 +419,13 @@ fn jobs(keep_dimensions: bool, precision: Option<i32>, dynamic: bool) -> Jobs {
 			attrs: vec!["*|xml:space".to_owned()],
 			..RemoveAttrs::default()
 		}),
+		convert_path_data: Some(ConvertPathData {
+			tolerance: Tolerance {
+				positional: ARC_POSITIONAL,
+				..Tolerance::default()
+			},
+			..ConvertPathData::default()
+		}),
 		// A future `--keep-ids` sets `cleanup_ids` to `remove: false, minify: false`.
 		..Jobs::default()
 	};
@@ -408,10 +443,11 @@ fn jobs(keep_dimensions: bool, precision: Option<i32>, dynamic: bool) -> Jobs {
 		..ConvertShapeToPath::default()
 	});
 	jobs.convert_path_data = Some(ConvertPathData {
-		// `positional` and `angular` are absolute distances, not digit counts, so they stay put.
+		// `positional` and `angular` are distances, not digit counts, so the precision leaves them.
 		tolerance: Tolerance {
 			// `svg_path` rounds the rest of the way without drift.
 			precision: digits + PATH_EXTRA,
+			positional: ARC_POSITIONAL,
 			..Tolerance::default()
 		},
 		..ConvertPathData::default()
@@ -429,7 +465,7 @@ fn jobs(keep_dimensions: bool, precision: Option<i32>, dynamic: bool) -> Jobs {
 mod tests {
 	use super::*;
 
-	/// Optimize at the fixed default, the behaviour from before the search existed.
+	/// Optimize at the fixed default, the behavior from before the search existed.
 	fn fixed(src: &str, keep_dimensions: bool) -> String {
 		return maybe_optimize(
 			src,
@@ -476,7 +512,7 @@ mod tests {
 	fn values_are_minified_and_elements_are_indented() {
 		let src = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect x="1px" y="2px" width="4px" height="6px" fill="#ff0000"/></svg>"##;
 		let out = fixed(src, false);
-		// Units dropped, the colour written as short as it goes.
+		// Units dropped, the color written as short as it goes.
 		assert!(!out.contains("px"), "{out}");
 		assert!(out.contains(r#"fill="red""#), "{out}");
 		// One element per line, indented with a tab.
@@ -594,7 +630,7 @@ mod tests {
 		assert!(kept.contains(r#"height="10""#), "{kept}");
 	}
 
-	/// IDs are minified, so the reference and its target must still agree afterwards.
+	/// IDs are minified, so the reference and its target must still agree afterward.
 	#[test]
 	fn referenced_ids_are_never_broken() {
 		let src = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><linearGradient id="the-gradient" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="10" y2="10"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient></defs><rect width="10" height="10" fill="url(#the-gradient)"/></svg>"##;
@@ -621,6 +657,24 @@ mod tests {
 		assert_eq!(tree.size().height(), 512.0);
 	}
 
+	/// The `pill` icon of Lucide: an arc keeps a radius close to its own.
+	#[test]
+	fn an_arc_keeps_its_radius() {
+		let src = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7"/></svg>"##;
+		let out = adaptive(src, 0.02);
+		assert!(out.warning.is_none(), "{}", out.svg);
+		assert!(!out.svg.contains("a1 1"), "{}", out.svg);
+	}
+
+	/// A line of length zero with round caps is a dot, and it stays.
+	#[test]
+	fn a_dot_survives_optimization() {
+		let src = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" x2="16" y1="12" y2="12"/><line x1="12" x2="12" y1="16" y2="16"/><line x1="12" x2="12" y1="8" y2="8"/></svg>"##;
+		let out = adaptive(src, 0.02);
+		assert_eq!(out.svg.matches("h0").count(), 2, "{}", out.svg);
+		assert!(out.warning.is_none(), "{}", out.svg);
+	}
+
 	/// Artwork already on whole numbers loses nothing at the lowest precision, and a document at the
 	/// lowest precision leaves nothing to mix.
 	#[test]
@@ -629,6 +683,7 @@ mod tests {
 		let out = adaptive(src, 0.02);
 		assert_eq!(out.precision, Some(0));
 		assert_eq!(out.upgrades, None);
+		assert!(out.warning.is_none());
 	}
 
 	/// The big shape needs the decimals and the small ones do not, so only the big one gets them.
@@ -684,6 +739,7 @@ mod tests {
 		let src = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path fill="#000" d="M12.3456 50.7891c4.1357-22.8642 31.9187-33.4501 49.2318-19.7734 12.6429 9.9871 14.3095 30.2286 3.4172 42.1129-11.7433 12.8118-34.8821 11.9042-45.9376-1.4287-4.2119-5.9218-7.1642-13.4419-6.7114-20.9108Z"/></svg>"##;
 		let out = adaptive(src, -1.0);
 		assert_eq!(out.precision, Some(DEFAULT_PRECISION));
+		assert!(out.warning.is_some());
 		assert!(render::load_tree_from_data(out.svg.as_bytes()).is_ok());
 	}
 

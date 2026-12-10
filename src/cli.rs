@@ -20,6 +20,13 @@ pub const DEFAULT_ROUND_PADDING: f64 = 0.1;
 /// Difference budget for the precision search, `0.02`= 2%.
 pub const DEFAULT_PRECISION_THRESHOLD: f64 = 0.02;
 
+/// Difference budget for `--slint`, `0.005` = 0.5%.
+///
+/// The budget is an average over the whole render, so a small local error stays under 2%. Icons for
+/// `--slint` keep their size, often 24 pixels, and rounding then moves an edge by up to 4% of the
+/// icon. On the Lucide icons, 2% let line ends poke out, and 0.5% showed no visible change.
+pub const SLINT_PRECISION_THRESHOLD: f64 = 0.005;
+
 #[derive(Parser)]
 #[command(
 	name = "svgy",
@@ -33,8 +40,9 @@ pub const DEFAULT_PRECISION_THRESHOLD: f64 = 0.02;
 #[expect(clippy::struct_excessive_bools, reason = "independent CLI switches")]
 /// Command-line arguments.
 pub struct Cli {
-	/// Input SVG file.
-	pub input: PathBuf,
+	/// Input SVG files. Only `--slint` takes more than one.
+	#[arg(required = true)]
+	pub inputs: Vec<PathBuf>,
 
 	/// Write an SVG (default when no other target is given).
 	#[arg(long, value_name = "PATH", num_args = 0..=1, require_equals = true)]
@@ -55,6 +63,18 @@ pub struct Cli {
 	/// Write an SVG resized to fit in a circle.
 	#[arg(long, value_name = "PATH", num_args = 0..=1, require_equals = true)]
 	pub round: Option<Option<PathBuf>>,
+
+	/// Write the path commands of each input to a Slint global.
+	#[arg(long, value_name = "PATH", num_args = 0..=1, require_equals = true)]
+	pub slint: Option<Option<PathBuf>>,
+
+	/// Write each icon as a list of paths with a fill flag, as lucide-slint does.
+	#[arg(long = "slint-paths", requires = "slint")]
+	pub slint_paths: bool,
+
+	/// Name of the Slint global; the default comes from the filename.
+	#[arg(long = "slint-global", value_name = "NAME", requires = "slint")]
+	pub slint_global: Option<String>,
 
 	/// Target size of the output.
 	#[command(flatten)]
@@ -121,7 +141,8 @@ impl Cli {
 			&& self.png.is_none()
 			&& self.ico.is_none()
 			&& self.icns.is_none()
-			&& self.round.is_none();
+			&& self.round.is_none()
+			&& self.slint.is_none();
 	}
 
 	/// Whether an SVG output is wanted, and where it goes.
@@ -137,13 +158,13 @@ impl Cli {
 /// Target size, preserving aspect ratio and fitting inside the box.
 #[derive(Clone, Copy)]
 pub enum Target {
-	/// Longest side becomes N.
+	/// Longest side becomes `N`.
 	Square(u32),
 	/// Fixed width, height derived from aspect ratio.
 	Width(u32),
 	/// Fixed height, width derived from aspect ratio.
 	Height(u32),
-	/// Fit inside W x H.
+	/// Fit inside Width x Height.
 	Both(u32, u32),
 }
 
@@ -234,6 +255,37 @@ mod tests {
 	}
 
 	#[test]
+	fn slint_takes_many_inputs() {
+		let cli = parse(&["svgy", "a.svg", "b.svg", "--slint=icons.slint"]);
+		assert_eq!(cli.inputs.len(), 2);
+		assert!(!cli.no_target());
+		assert_eq!(
+			cli.slint.as_ref().unwrap().as_deref(),
+			Some(Path::new("icons.slint"))
+		);
+	}
+
+	#[test]
+	fn slint_options_need_slint() {
+		assert!(Cli::try_parse_from(["svgy", "a.svg", "--slint-paths"]).is_err());
+		assert!(Cli::try_parse_from(["svgy", "a.svg", "--slint-global=Icons"]).is_err());
+		let cli = parse(&[
+			"svgy",
+			"a.svg",
+			"--slint=x.slint",
+			"--slint-paths",
+			"--slint-global=IconSet",
+		]);
+		assert!(cli.slint_paths);
+		assert_eq!(cli.slint_global.as_deref(), Some("IconSet"));
+	}
+
+	#[test]
+	fn an_input_is_required() {
+		assert!(Cli::try_parse_from(["svgy", "--svg"]).is_err());
+	}
+
+	#[test]
 	fn bare_padding_is_the_default_fraction() {
 		let cli = parse(&["svgy", "logo.svg", "--round", "--padding"]);
 		assert_eq!(cli.padding, Some(DEFAULT_ROUND_PADDING));
@@ -270,6 +322,28 @@ mod tests {
 
 		let cli = parse(&["svgy", "logo.svg", "--no-precision", "--precision=0.5"]);
 		assert!(matches!(Opts::from_cli(&cli).precision, Precision::Default));
+	}
+
+	/// `--slint` has a smaller budget, and `--precision` still sets it.
+	#[test]
+	#[expect(
+		clippy::float_cmp_const,
+		clippy::float_cmp,
+		reason = "the value is copied, not computed"
+	)]
+	fn slint_has_its_own_budget() {
+		use crate::svg_optimize::{Opts, Precision};
+
+		let cli = parse(&["svgy", "a.svg", "--slint=x.slint"]);
+		assert!(matches!(
+			Opts::from_cli(&cli).precision,
+			Precision::Adaptive { threshold } if threshold == SLINT_PRECISION_THRESHOLD
+		));
+		let cli = parse(&["svgy", "a.svg", "--slint=x.slint", "--precision=0.01"]);
+		assert!(matches!(
+			Opts::from_cli(&cli).precision,
+			Precision::Adaptive { threshold } if threshold == 0.01
+		));
 	}
 
 	/// Zopfli is opt-in.

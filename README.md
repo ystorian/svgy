@@ -89,6 +89,8 @@ svgy example.svg --round
 
 - `--svg`, `--png`, `--ico`, `--icns`, `--round`: Select the files to make, add `=<path>` for the
   destination.
+- `--slint=<path>`: Make a Slint file with the path commands of many icons. Refer to
+  [Slint](docs/options.md#slint).
 - `--size=<pixels>`: Make the image fit in a square. The default is `1024`.
 - `--suffix=<suffix>`: Change the end of the file name. The default is `svgy`.
 - `--precision=<fraction>`: Set the maximum change to the SVG image. The default is `0.02`.

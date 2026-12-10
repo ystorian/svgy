@@ -2,8 +2,6 @@
 
 #![deny(unsafe_code)]
 
-// Geometry reads better with the names the maths uses: a circle is (cx, cy, r), a triangle is (a,
-// b, c), and spelling those out obscures more than it helps.
 mod affine;
 mod cli;
 mod icns;
@@ -12,6 +10,7 @@ mod numeric;
 mod optimize;
 mod render;
 mod round;
+mod slint;
 mod svg_circle;
 mod svg_clip;
 mod svg_display;
@@ -25,6 +24,7 @@ mod svg_optimize;
 mod svg_pair;
 mod svg_path;
 mod svg_resize;
+mod svg_smooth;
 mod svg_stroke;
 mod svg_style;
 mod svg_text;
@@ -54,38 +54,13 @@ fn run() -> Result<()> {
 		bail!("--precision must be a fraction between 0.0 and 1.0, got {fraction}");
 	}
 
-	let src = fs::read_to_string(&cli.input)
-		.with_context(|| format!("reading {}", cli.input.display()))?;
-
-	// A bitmap cannot be rendered and cannot be converted to paths, so the document is rejected
-	// before any work is done on it, unless the caller asks for the image to be dropped.
-	let (stripped, had_images) = svg_image::strip_images(&src)?;
-	let src = if had_images {
-		if !cli.strip_images {
-			bail!(
-				"<image> is not supported: svgy converts vector artwork, and an image would be \
-				 missing from the PNG, ICO and ICNS output. Trace it to paths first, or pass \
-				 --strip-images to remove it."
-			);
-		}
-		eprintln!("Warning: <image> is not supported and was removed.");
-		stripped
-	} else {
-		src
-	};
-
-	// Text cannot be rendered, so it is removed before anything else looks at the
-	// document: every target then agrees on what the artwork is.
-	let (src, had_text) = svg_text::strip_text(&src)?;
-	if had_text {
-		eprintln!(
-			"Warning: <text> is not supported and was removed. Convert it to paths first \
-			 (Inkscape: Path > Object to Path)."
-		);
+	if let Some(dest) = &cli.slint {
+		return write_slint(&cli, dest.as_deref());
 	}
-
-	// A clip the size of the canvas goes before the resize pads the canvas.
-	let src = svg_clip::strip_canvas_clips(&src, svg_optimize::is_dynamic(&src)?)?;
+	let [input] = cli.inputs.as_slice() else {
+		bail!("Give one input, or use --slint.");
+	};
+	let src = read_input(&cli, input)?;
 
 	// Resize first: every other target is derived from the resized document, so
 	// `--size` reaches the SVG, the PNG and the rounded output alike.
@@ -104,8 +79,9 @@ fn run() -> Result<()> {
 	let svg_opt = svg_optimize::Opts::from_cli(&cli);
 
 	if let Some(dest) = cli.svg_target() {
-		let out = resolve_output(&cli, dest.as_deref(), &cli.suffix, "svg")?;
+		let out = resolve_output(input, dest.as_deref(), &cli.suffix, "svg")?;
 		let svg = svg_optimize::maybe_optimize(&resized, svg_opt)?;
+		warn_fallback(input, &svg);
 		write(&out, svg.svg.as_bytes())?;
 		report_precision(&svg);
 	}
@@ -116,11 +92,11 @@ fn run() -> Result<()> {
 		let opt = optimize::Opts::from_cli(&cli);
 
 		if let Some(dest) = &cli.png {
-			let out = resolve_output(&cli, dest.as_deref(), &cli.suffix, "png")?;
+			let out = resolve_output(input, dest.as_deref(), &cli.suffix, "png")?;
 			write_png(&tree, &out, opt)?;
 		}
 		if let Some(dest) = &cli.ico {
-			let out = resolve_output(&cli, dest.as_deref(), &cli.suffix, "ico")?;
+			let out = resolve_output(input, dest.as_deref(), &cli.suffix, "ico")?;
 			let entries = ico::write_ico(&tree, opt, !cli.no_legacy, &out)?;
 			println!(
 				"Wrote {} ({} sizes, {entries} entries)",
@@ -129,7 +105,7 @@ fn run() -> Result<()> {
 			);
 		}
 		if let Some(dest) = &cli.icns {
-			let out = resolve_output(&cli, dest.as_deref(), &cli.suffix, "icns")?;
+			let out = resolve_output(input, dest.as_deref(), &cli.suffix, "icns")?;
 			icns::write_icns(&tree, opt, &out)?;
 			println!("Wrote {}", out.display());
 		}
@@ -137,9 +113,10 @@ fn run() -> Result<()> {
 
 	// Rounding runs last, inside whatever canvas the resize established.
 	if let Some(dest) = &cli.round {
-		let out = resolve_output(&cli, dest.as_deref(), ROUND_SUFFIX, "svg")?;
+		let out = resolve_output(input, dest.as_deref(), ROUND_SUFFIX, "svg")?;
 		let rounded = round::round_str(&resized, cli.padding)?;
 		let svg = svg_optimize::maybe_optimize(&rounded.svg, svg_opt)?;
+		warn_fallback(input, &svg);
 		write(&out, svg.svg.as_bytes())?;
 		let chosen = if rounded.auto_padding { ", chosen" } else { "" };
 		println!(
@@ -152,6 +129,97 @@ fn run() -> Result<()> {
 	}
 
 	return Ok(());
+}
+
+/// Write the icons of all inputs to one Slint file.
+///
+/// The app draws each icon at its own size, so the inputs are not resized: a resize would also move
+/// the artwork to the center, and icons of one set line up on the same grid.
+fn write_slint(cli: &Cli, dest: Option<&Path>) -> Result<()> {
+	if cli.svg.is_some()
+		|| cli.png.is_some()
+		|| cli.ico.is_some()
+		|| cli.icns.is_some()
+		|| cli.round.is_some()
+	{
+		bail!("Use --slint without other targets.");
+	}
+	if cli.size.target().is_some() || cli.no_resize || cli.no_square {
+		bail!("--slint keeps the size of each icon.");
+	}
+	// The default name comes from the input, so many inputs need a path.
+	let out = match (dest, cli.inputs.as_slice()) {
+		(Some(_), [first, ..]) | (None, [first]) => {
+			resolve_output(first, dest, &cli.suffix, "slint")?
+		}
+		_ => bail!("Give a path: --slint=<path>."),
+	};
+
+	let opts = svg_optimize::Opts::from_cli(cli);
+	let mut icons = Vec::with_capacity(cli.inputs.len());
+	for input in &cli.inputs {
+		let src = read_input(cli, input)?;
+		let svg = svg_optimize::maybe_optimize(&src, opts)?;
+		warn_fallback(input, &svg);
+		let icon = slint::to_icon(&svg.svg, cli.slint_paths)
+			.with_context(|| return input.display().to_string())?;
+		icons.push((input.clone(), icon));
+	}
+
+	let layout = slint::Layout {
+		paths: cli.slint_paths,
+		global: cli.slint_global.as_deref(),
+	};
+	let text = slint::write_global(&out, &icons, &layout)?;
+	fs::write(&out, &text).with_context(|| format!("writing {}", out.display()))?;
+	println!(
+		"Wrote {} ({} icons, {} bytes)",
+		out.display(),
+		icons.len(),
+		text.len()
+	);
+	return Ok(());
+}
+
+/// Read `input` and remove what svgy cannot draw.
+fn read_input(cli: &Cli, input: &Path) -> Result<String> {
+	let src = fs::read_to_string(input).with_context(|| format!("reading {}", input.display()))?;
+
+	// A bitmap cannot be rendered and cannot be converted to paths, so the document is rejected
+	// before any work is done on it, unless the caller asks for the image to be dropped.
+	let (stripped, had_images) = svg_image::strip_images(&src)?;
+	let src = if had_images {
+		if !cli.strip_images {
+			bail!(
+				"<image> is not supported: svgy converts vector artwork, and an image would be \
+				 missing from the PNG, ICO and ICNS output. Trace it to paths first, or pass \
+				 --strip-images to remove it."
+			);
+		}
+		eprintln!(
+			"Warning: {}: <image> is not supported and was removed.",
+			input.display()
+		);
+		stripped
+	} else {
+		src
+	};
+
+	// Text cannot be rendered, so it is removed before anything else looks at the document: every
+	// target then agrees on what the artwork is.
+	let (src, had_text) = svg_text::strip_text(&src)?;
+	if had_text {
+		eprintln!(
+			"Warning: {}: <text> is not supported and was removed. Convert it to paths \
+			 first (Inkscape: Path > Object to Path).",
+			input.display()
+		);
+	}
+
+	// A clip the size of the canvas goes before the resize pads the canvas.
+	let src = svg_clip::strip_canvas_clips(&src, svg_optimize::is_dynamic(&src)?)?;
+
+	return Ok(src);
 }
 
 /// Pixel size of the tree, at least 1.
@@ -185,6 +253,13 @@ fn write_png(tree: &usvg::Tree, out: &Path, opt: optimize::Opts) -> Result<()> {
 	return Ok(());
 }
 
+/// Show why the precision search fell back, with the filename.
+fn warn_fallback(input: &Path, out: &svg_optimize::Optimized) {
+	if let Some(warning) = &out.warning {
+		eprintln!("Warning: {}: {warning}", input.display());
+	}
+}
+
 /// Report what the precision search settled on, when it ran.
 fn report_precision(out: &svg_optimize::Optimized) {
 	if let Some(precision) = out.precision {
@@ -212,10 +287,10 @@ fn write(out: &Path, bytes: &[u8]) -> Result<()> {
 ///
 /// A destination may name a directory that does not exist yet, as the icons-into-subfolders example
 /// does, so the parent is created here rather than failing partway through a multi-target run.
-fn resolve_output(cli: &Cli, dest: Option<&Path>, suffix: &str, ext: &str) -> Result<PathBuf> {
+fn resolve_output(input: &Path, dest: Option<&Path>, suffix: &str, ext: &str) -> Result<PathBuf> {
 	let out = match dest {
 		Some(path) => path.to_path_buf(),
-		None => default_name(&cli.input, suffix, ext),
+		None => default_name(input, suffix, ext),
 	};
 	if let Some(dir) = out.parent()
 		&& !dir.as_os_str().is_empty()
@@ -288,7 +363,7 @@ mod tests {
 			svg_resize::transform_svg(src, cli::Target::Square(1024), svg_resize::Canvas::Padded)
 				.unwrap();
 		assert!(resized.contains(r#"viewBox="0 0 1024 1024""#), "{resized}");
-		// The 200x100 artwork is scaled by 5.12 and pushed down by (1024 - 512) / 2.
+		// The 200 x 100 artwork is scaled by 5.12 and pushed down by (1024 - 512) / 2.
 		assert!(resized.contains(r#"y="256""#), "{resized}");
 
 		let tree = render::load_tree_from_data(resized.as_bytes()).unwrap();
