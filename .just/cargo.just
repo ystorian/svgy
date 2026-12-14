@@ -173,12 +173,36 @@ pr_cargo branch=bump_branch: check_command_gh
 		exit 0;
 	fi
 
-	# Crates from the `cargo update` output.
-	crates="$(echo "$output" | sed -nE \
-		-e 's/^ *Updating ([^ ]+) (v[^ ]+) -> (v[^ ]+).*/- Update `\1` \2 -> \3/p' \
-		-e 's/^ *Downgrading ([^ ]+) (v[^ ]+) -> (v[^ ]+).*/- Downgrade `\1` \2 -> \3/p' \
-		-e 's/^ *Adding ([^ ]+) (v[^ ]+).*/- Add `\1` \2/p' \
-		-e 's/^ *Removing ([^ ]+) (v[^ ]+).*/- Remove `\1` \2/p')";
+	# Crates changed in `Cargo.lock` since `HEAD`.
+	# Note: `cargo update` output is empty if the crates were already bumped.
+	crates="$({ git show HEAD:Cargo.lock 2>/dev/null | sed 's/^/-/'; sed 's/^/+/' Cargo.lock; } | awk '
+		# Keep registry and git crates only.
+		function flush() {
+			if (name != "" && source != "") {
+				if (side == "-") old[name " " version] = 1;
+				else new[name " " version] = 1;
+			}
+			name = ""; version = ""; source = "";
+		}
+		substr($0, 1, 1) != side { flush() }
+		{ side = substr($0, 1, 1); line = substr($0, 2) }
+		line ~ /^\[\[package\]\]/ { flush(); next }
+		line ~ /^name = / { split(line, a, "\""); name = a[2]; next }
+		line ~ /^version = / { split(line, a, "\""); version = a[2]; next }
+		line ~ /^source = / { source = 1; next }
+		END {
+			flush();
+			for (k in old) if (!(k in new)) { split(k, p, " "); rem[p[1]] = p[2]; nrem[p[1]]++ }
+			for (k in new) if (!(k in old)) { split(k, p, " "); add[p[1]] = p[2]; nadd[p[1]]++ }
+			for (n in rem) {
+				if (nrem[n] == 1 && nadd[n] == 1) printf "- Update `%s` v%s -> v%s\n", n, rem[n], add[n];
+				else for (k in old) if (!(k in new)) { split(k, p, " "); if (p[1] == n) printf "- Remove `%s` v%s\n", n, p[2] }
+			}
+			for (n in add) {
+				if (nrem[n] == 1 && nadd[n] == 1) continue;
+				for (k in new) if (!(k in old)) { split(k, p, " "); if (p[1] == n) printf "- Add `%s` v%s\n", n, p[2] }
+			}
+		}' | sort -k 3)";
 
 	echo {{ info('Bumped crates:') }};
 	echo "$crates" | while IFS= read -r crate; do
