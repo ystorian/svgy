@@ -27,14 +27,12 @@ jobs:
     uses: ystorian/workflows/.github/workflows/detect-changes.yaml@1714582ae7bc02497dcb174fe7233eaa848a8010 # v3.0.0
     permissions:
       contents: read
-    with:
-      filter: ci
 
 
   check:
     name: Workflows
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.check == 'true'
     uses: ystorian/workflows/.github/workflows/check.yaml@1714582ae7bc02497dcb174fe7233eaa848a8010 # v3.0.0
     permissions:
       actions: write # Required to cancel the `test` jobs on failure.
@@ -47,14 +45,14 @@ jobs:
   test:
     name: Workflows
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.test == 'true'
     uses: ystorian/workflows/.github/workflows/test-rust.yaml@1714582ae7bc02497dcb174fe7233eaa848a8010 # v3.0.0
     permissions:
       contents: read
     with:
-      runners: '["ubuntu-26.04-arm", "windows-11-arm", "macos-26"]'
-      clippy_strict: true
       timeout: 5
+      clippy_strict: true
+      runners: '["ubuntu-26.04-arm", "windows-11-arm", "macos-26"]'
 
 
   cargo-cache-cleanup:
