@@ -25,12 +25,12 @@ Thumbs.db
 
 # Directories, including subdirectories:
 # Local logs.
-logs/
+/logs
 # PHP Composer modules:
 vendor/
 # JS/TS Node modules:
 node_modules/
 # Just cache for cached scripts.
-.justcache/
+/.justcache
 # Local tests.
-tests/
+/tests
